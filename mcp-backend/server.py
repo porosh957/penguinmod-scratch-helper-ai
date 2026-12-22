@@ -357,7 +357,46 @@ def is_allowed_redirect(uri: str) -> bool:
     except Exception:
         return False
 
+def issue_client_id(client_name: str, redirect_uris: list[str]) -> str:
+    """Create a self-authenticating OAuth client ID that survives ephemeral DB resets."""
+    secret = token_secret()
+    if len(secret) < 32:
+        raise RuntimeError("HELPER_OAUTH_SECRET must contain at least 32 characters.")
+    payload = {
+        "name": client_name,
+        "redirect_uris": redirect_uris,
+        "iat": int(time.time()),
+        "nonce": secrets.token_urlsafe(12),
+    }
+    encoded = b64url(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    signature = b64url(hmac.new(secret, encoded.encode("ascii"), hashlib.sha256).digest())
+    return "pmh_" + encoded + "." + signature
+
 def client_record(client_id: str):
+    """Verify a signed client ID; fall back to legacy DB records during migration."""
+    if isinstance(client_id, str) and client_id.startswith("pmh_") and "." in client_id:
+        try:
+            encoded, supplied_sig = client_id[4:].rsplit(".", 1)
+            secret = token_secret()
+            if len(secret) >= 32:
+                expected = b64url(hmac.new(secret, encoded.encode("ascii"), hashlib.sha256).digest())
+                if hmac.compare_digest(expected, supplied_sig):
+                    payload = json.loads(base64.urlsafe_b64decode(
+                        encoded + "=" * (-len(encoded) % 4)
+                    ))
+                    redirects = payload.get("redirect_uris")
+                    issued_at = int(payload.get("iat", 0))
+                    if (isinstance(redirects, list) and redirects
+                            and all(isinstance(uri, str) for uri in redirects)
+                            and issued_at > 0 and issued_at <= int(time.time()) + 60):
+                        return {
+                            "client_id": client_id,
+                            "client_name": str(payload.get("name", "MCP client"))[:120],
+                            "redirect_uris": json.dumps(redirects),
+                            "created_at": issued_at,
+                        }
+        except Exception:
+            pass
     with db() as conn:
         return conn.execute(
             "SELECT * FROM oauth_clients WHERE client_id=?", (client_id,)
@@ -420,13 +459,10 @@ async def register_oauth_client(request: Request):
     if not all(isinstance(uri, str) and is_allowed_redirect(uri) for uri in redirects):
         return oauth_error("invalid_redirect_uri", "Redirect URIs must use HTTPS or localhost.")
     name = str(data.get("client_name", "MCP client"))[:120]
-    client_id = "pmh_" + secrets.token_urlsafe(24)
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO oauth_clients(client_id,client_name,redirect_uris,created_at) "
-            "VALUES(?,?,?,?)",
-            (client_id, name, json.dumps(redirects), int(time.time()))
-        )
+    try:
+        client_id = issue_client_id(name, redirects)
+    except RuntimeError as exc:
+        return oauth_error("server_error", str(exc), 500)
     return JSONResponse({
         "client_id": client_id,
         "client_id_issued_at": int(time.time()),

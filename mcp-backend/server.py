@@ -273,6 +273,20 @@ def record_assistant_request(prompt: str, context: str,
         )
     return {"request_id": rid, "status": "queued", "context": context}
 
+
+@mcp.tool()
+def list_pending_assistant_requests(owner_id: str = "default",
+                                    limit: int = 10) -> list[dict[str, Any]]:
+    """Retrieve prompts submitted by the browser extension that are waiting for the assistant."""
+    limit = max(1, min(int(limit), 50))
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id,context,prompt,status,created_at FROM requests "
+            "WHERE owner_id=? AND status='queued' ORDER BY created_at ASC LIMIT ?",
+            (owner_id, limit)
+        ).fetchall()
+    return [dict(row) for row in rows]
+
 class AssistantRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=10000)
     context: str = "general"

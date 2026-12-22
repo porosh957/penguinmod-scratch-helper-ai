@@ -162,6 +162,104 @@ def save_project_sb3(project_id: str, sb3_base64: str,
         )
     return {"id": project_id, "saved": True, "published": False, "bytes": len(raw)}
 
+
+@mcp.tool()
+def add_say_script_to_project(project_id: str, sprite_name: str = "Cat",
+                              message: str = "Hello!", owner_id: str = "default") -> dict[str, Any]:
+    """Add a green-flag script that makes a named sprite say a message in a stored SB3 project.
+
+    This edits the saved SB3 archive on the server; it does not change a project
+    currently open in a browser until the edited archive is downloaded and opened.
+    """
+    if not isinstance(message, str) or not message or len(message) > 500:
+        return {"error": "Message must contain 1–500 characters."}
+    if not isinstance(sprite_name, str) or not sprite_name or len(sprite_name) > 120:
+        return {"error": "Sprite name must contain 1–120 characters."}
+
+    with db() as conn:
+        row = conn.execute(
+            "SELECT file_path FROM projects WHERE id=? AND owner_id=?",
+            (project_id, owner_id)
+        ).fetchone()
+    if not row or not row["file_path"]:
+        return {"error": "Project not found or no SB3 archive has been uploaded yet."}
+
+    source = Path(row["file_path"]).resolve()
+    if not source.is_file() or source.suffix.lower() != ".sb3":
+        return {"error": "The stored SB3 archive is unavailable."}
+
+    temp = source.with_name(source.stem + ".editing.tmp")
+    try:
+        with zipfile.ZipFile(source, "r") as zin:
+            if "project.json" not in zin.namelist():
+                return {"error": "Invalid SB3 archive: project.json is missing."}
+            project = json.loads(zin.read("project.json").decode("utf-8"))
+            targets = project.get("targets", [])
+            target = next((t for t in targets
+                           if not t.get("isStage") and t.get("name") == sprite_name), None)
+            if target is None:
+                available = [t.get("name", "") for t in targets if not t.get("isStage")]
+                return {"error": "Sprite not found.", "available_sprites": available}
+
+            blocks = target.setdefault("blocks", {})
+            hat_id = uuid.uuid4().hex
+            say_id = uuid.uuid4().hex
+            xs = [b.get("x", 0) for b in blocks.values()
+                  if isinstance(b, dict) and b.get("topLevel")]
+            ys = [b.get("y", 0) for b in blocks.values()
+                  if isinstance(b, dict) and b.get("topLevel")]
+            x = (max(xs) + 240) if xs else 80
+            y = (max(ys) if ys else 80)
+
+            blocks[hat_id] = {
+                "opcode": "event_whenflagclicked",
+                "next": say_id,
+                "parent": None,
+                "inputs": {},
+                "fields": {},
+                "shadow": False,
+                "topLevel": True,
+                "x": x,
+                "y": y
+            }
+            blocks[say_id] = {
+                "opcode": "looks_say",
+                "next": None,
+                "parent": hat_id,
+                "inputs": {"MESSAGE": [1, [10, message]]},
+                "fields": {},
+                "shadow": False,
+                "topLevel": False
+            }
+            project["targets"] = targets
+            project_bytes = json.dumps(project, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+            with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    data = project_bytes if item.filename == "project.json" else zin.read(item.filename)
+                    zout.writestr(item, data)
+
+        with zipfile.ZipFile(temp, "r") as check:
+            json.loads(check.read("project.json").decode("utf-8"))
+        temp.replace(source)
+        with db() as conn:
+            conn.execute(
+                "UPDATE projects SET updated_at=? WHERE id=? AND owner_id=?",
+                (int(time.time()), project_id, owner_id)
+            )
+        return {
+            "success": True,
+            "project_id": project_id,
+            "sprite": sprite_name,
+            "message": message,
+            "script_added": "when green flag clicked → say message",
+            "archive_modified": True,
+            "note": "Download the updated SB3 archive and open it in PenguinMod/Scratch to see the change."
+        }
+    except Exception as exc:
+        temp.unlink(missing_ok=True)
+        return {"error": f"Could not edit SB3 archive: {exc}"}
+
 @mcp.tool()
 def record_assistant_request(prompt: str, context: str,
                               owner_id: str = "default") -> dict[str, Any]:

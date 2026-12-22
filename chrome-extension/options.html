@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Helper AI Settings</title>
+<style>
+body{font:15px system-ui;max-width:680px;margin:40px auto;padding:0 20px;background:#17151e;color:#eee}
+input{box-sizing:border-box;width:100%;padding:10px;background:#24212d;color:white;border:1px solid #51476a;border-radius:8px}
+button{margin-top:12px;padding:9px 16px;background:#7955ca;color:white;border:0;border-radius:8px}
+small{color:#aaa}
+label{display:block;margin-top:16px}
+</style>
+</head>
+<body>
+<h1>Helper AI Settings</h1>
+<label for="apiBase">Backend URL</label>
+<p><input id="apiBase" placeholder="https://penguinmod-scratch-helper-ai.onrender.com"></p>
+<label for="apiKey">Backend API key</label>
+<p><input id="apiKey" type="password" autocomplete="off" placeholder="Paste your Bearer API key"></p>
+<small>The key is stored in this browser's local extension storage, not synced. Anyone with access to this browser profile may be able to use it.</small>
+<p><button id="save">Save settings</button> <span id="status"></span></p>
+<script src="options.js"></script>
+</body>
+</html>

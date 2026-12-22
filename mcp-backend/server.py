@@ -5,6 +5,7 @@ Configure an AI provider before expecting natural-language generation.
 """
 import json
 import os
+import hmac
 import sqlite3
 import time
 import uuid
@@ -13,7 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from fastmcp import FastMCP
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import uvicorn
@@ -173,6 +175,30 @@ api.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+@api.middleware("http")
+async def require_api_key(request: Request, call_next):
+    # Keep health checks public; protect all API and MCP operations.
+    path = request.url.path
+    protected = path.startswith("/api/") or path == "/mcp" or path.startswith("/mcp/")
+    if not protected or request.method == "OPTIONS":
+        return await call_next(request)
+
+    expected = os.getenv("HELPER_API_KEY", "")
+    if not expected:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Backend authentication is not configured."},
+        )
+
+    supplied = request.headers.get("authorization", "")
+    if not hmac.compare_digest(supplied, f"Bearer {expected}"):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "A valid Bearer API key is required."},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return await call_next(request)
 
 @api.get("/health")
 def health():
